@@ -41,6 +41,28 @@ function hideMsg() {
   document.getElementById('msg').classList.add('hidden');
 }
 
+function hideForceBox() {
+  const box = document.getElementById('forceAddressBox');
+  if (!box) return;
+  box.classList.add('hidden');
+  box.dataset.shipmentId = '';
+}
+
+function showForceBox(shipmentId, message) {
+  const box = document.getElementById('forceAddressBox');
+  const text = document.getElementById('forceAddressText');
+  if (!box || !text) {
+    showMsg(message || 'Adressprüfung fehlgeschlagen', 'error');
+    return;
+  }
+  box.dataset.shipmentId = shipmentId || '';
+  text.textContent =
+    (message || 'Adressprüfung fehlgeschlagen') +
+    ' — Sie können die Prüfung für diese Sendung überspringen und das Label trotzdem erzeugen.';
+  box.classList.remove('hidden');
+  showMsg(message || 'Adressprüfung fehlgeschlagen', 'error');
+}
+
 function statusLabel(s) {
   const map = {
     uploaded: 'Erfasst',
@@ -50,6 +72,12 @@ function statusLabel(s) {
     error: 'Fehler',
   };
   return map[s] || s || '—';
+}
+
+function looksLikeAddressBlock(s) {
+  if (s.address_valid === false) return true;
+  const msg = String(s.error_message || s.address_message || '').toLowerCase();
+  return msg.includes('adresse') || msg.includes('zustellbar') || msg.includes('address');
 }
 
 async function loadMe() {
@@ -84,6 +112,16 @@ async function loadProducts() {
   sel.value = data.default || 'eco';
 }
 
+async function forceGenerateLabel(shipmentId) {
+  if (!shipmentId) throw new Error('Keine Sendung');
+  const res = await api(`/api/v1/shipments/${shipmentId}/generate-label`, {
+    method: 'POST',
+    body: JSON.stringify({ force_address: true }),
+  });
+  if (!res.ok) throw new Error(res.error || 'Label fehlgeschlagen');
+  return res;
+}
+
 async function loadList() {
   const data = await api('/api/v1/customer/shipments?limit=40');
   const box = document.getElementById('list');
@@ -95,9 +133,15 @@ async function loadList() {
   box.innerHTML = rows
     .map((s) => {
       const when = String(s.created_at || '').slice(0, 16).replace('T', ' ');
-      const labelBtn = s.label_path
-        ? `<a href="/api/v1/shipments/${s.id}/label" target="_blank"><button type="button" class="primary sm">Label öffnen</button></a>`
-        : `<button type="button" class="secondary sm" data-relabel="${s.id}">Label erzeugen</button>`;
+      const needsForce = !s.label_path && looksLikeAddressBlock(s);
+      let actions = '';
+      if (s.label_path) {
+        actions = `<a href="/api/v1/shipments/${s.id}/label" target="_blank"><button type="button" class="primary sm">Label öffnen</button></a>`;
+      } else if (needsForce) {
+        actions = `<button type="button" class="primary sm" data-force-label="${s.id}">Trotzdem Label erzeugen</button>`;
+      } else {
+        actions = `<button type="button" class="secondary sm" data-relabel="${s.id}">Label erzeugen</button>`;
+      }
       return `<div class="shipment-card">
         <div class="shipment-main">
           <div class="shipment-title">${s.recipient_name || '—'} · ${s.recipient_zip || ''} ${s.recipient_city || ''}</div>
@@ -109,7 +153,7 @@ async function loadList() {
           </div>
           ${s.error_message ? `<div class="status-msg error">${s.error_message}</div>` : ''}
         </div>
-        <div class="shipment-actions">${labelBtn}</div>
+        <div class="shipment-actions">${actions}</div>
       </div>`;
     })
     .join('');
@@ -117,10 +161,36 @@ async function loadList() {
   box.querySelectorAll('[data-relabel]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       btn.disabled = true;
+      hideForceBox();
       try {
-        const res = await api(`/api/v1/shipments/${btn.dataset.relabel}/generate-label`, { method: 'POST' });
+        const res = await api(`/api/v1/shipments/${btn.dataset.relabel}/generate-label`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        if (res.addressInvalid || (!res.ok && res.canForceAddress)) {
+          showForceBox(btn.dataset.relabel, res.error || 'Adressprüfung fehlgeschlagen');
+          await loadList();
+          return;
+        }
         if (!res.ok) throw new Error(res.error || 'Label fehlgeschlagen');
         window.open(`/api/v1/shipments/${btn.dataset.relabel}/label`, '_blank');
+        await loadList();
+      } catch (e) {
+        showMsg(e.message || String(e), 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  box.querySelectorAll('[data-force-label]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const res = await forceGenerateLabel(btn.dataset.forceLabel);
+        hideForceBox();
+        showMsg(`Label erstellt${res.identcode ? ` · ${res.identcode}` : ''} (Adressprüfung übersprungen)`, 'success');
+        window.open(`/api/v1/shipments/${btn.dataset.forceLabel}/label`, '_blank');
         await loadList();
       } catch (e) {
         showMsg(e.message || String(e), 'error');
@@ -134,6 +204,7 @@ async function loadList() {
 document.getElementById('createForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   hideMsg();
+  hideForceBox();
   const btn = document.getElementById('submitBtn');
   btn.disabled = true;
   btn.textContent = 'Label wird erzeugt…';
@@ -158,10 +229,15 @@ document.getElementById('createForm').addEventListener('submit', async (e) => {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+    const id = res.shipmentId || res.shipment_id;
+    if (res.addressInvalid || (!res.ok && res.canForceAddress)) {
+      showForceBox(id, res.error || 'Adressprüfung fehlgeschlagen');
+      await loadList();
+      return;
+    }
     if (!res.ok) {
       throw new Error(res.error || res.detail || 'Label fehlgeschlagen');
     }
-    const id = res.shipmentId || res.shipment_id;
     showMsg(`Label erstellt${res.identcode ? ` · ${res.identcode}` : ''}`, 'success');
     if (id) window.open(`/api/v1/shipments/${id}/label`, '_blank');
     document.getElementById('createForm').reset();
@@ -175,6 +251,30 @@ document.getElementById('createForm').addEventListener('submit', async (e) => {
   } finally {
     btn.disabled = false;
     btn.textContent = 'Label erzeugen & drucken';
+  }
+});
+
+document.getElementById('forceAddressBtn')?.addEventListener('click', async () => {
+  const box = document.getElementById('forceAddressBox');
+  const id = box?.dataset.shipmentId;
+  const btn = document.getElementById('forceAddressBtn');
+  if (!id) return;
+  btn.disabled = true;
+  try {
+    const res = await forceGenerateLabel(id);
+    hideForceBox();
+    showMsg(`Label erstellt${res.identcode ? ` · ${res.identcode}` : ''} (Adressprüfung übersprungen)`, 'success');
+    window.open(`/api/v1/shipments/${id}/label`, '_blank');
+    document.getElementById('createForm').reset();
+    document.getElementById('country').value = 'CH';
+    document.getElementById('weight').value = '1000';
+    document.getElementById('packs').value = '1';
+    await loadProducts();
+    await loadList();
+  } catch (e) {
+    showMsg(e.message || String(e), 'error');
+  } finally {
+    btn.disabled = false;
   }
 });
 

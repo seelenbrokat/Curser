@@ -72,6 +72,7 @@ class TourProcessor:
         payload: dict,
         *,
         generate_label: bool = True,
+        force_address: bool = False,
     ) -> dict:
         """Manuelle Kundenerfassung: Empfänger speichern und optional sofort Label erzeugen."""
         recipient_in = payload.get("recipient") or payload
@@ -162,10 +163,14 @@ class TourProcessor:
             "created": True,
         }
         if generate_label:
+            if force_address:
+                self.accept_shipment_address(shipment_id)
             label_result = self.generate_label(shipment_id, draft)
             result.update(label_result)
             result["shipmentId"] = shipment_id
             result["shipment_id"] = shipment_id
+            if label_result.get("addressInvalid"):
+                result["canForceAddress"] = True
         return result
 
     def _apply_address_book(

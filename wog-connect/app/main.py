@@ -235,11 +235,13 @@ async def customer_create_shipment(request: Request):
     generate = body.get("generate_label")
     if generate is None:
         generate = True
+    force_address = bool(body.get("force_address") or body.get("skip_address_validation"))
     try:
         return processor.create_customer_shipment(
             account,
             body,
             generate_label=bool(generate),
+            force_address=force_address,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -337,7 +339,8 @@ def validate_shipment_address(shipment_id: str, request: Request):
 
 @app.post("/api/v1/shipments/{shipment_id}/accept-address")
 def accept_shipment_address(shipment_id: str, request: Request):
-    require_admin(request)
+    """Adresse trotz negativer Post-Prüfung manuell bestätigen (Override)."""
+    _require_shipment_access(request, shipment_id)
     try:
         return processor.accept_shipment_address(shipment_id)
     except ValueError as e:
@@ -400,11 +403,35 @@ def save_shipment_to_address_book(shipment_id: str, request: Request):
     return {"ok": True, "entry": entry}
 
 @app.post("/api/v1/shipments/{shipment_id}/generate-label")
-def generate_label(shipment_id: str, request: Request):
+async def generate_label(
+    shipment_id: str,
+    request: Request,
+    force_address: bool = Query(False),
+):
     _require_shipment_access(request, shipment_id)
+    force = force_address
+    if request.headers.get("content-type", "").startswith("application/json"):
+        try:
+            body = await request.json()
+            if isinstance(body, dict) and (
+                body.get("force_address") or body.get("skip_address_validation")
+            ):
+                force = True
+        except Exception:
+            pass
+    if force:
+        processor.accept_shipment_address(shipment_id)
     result = processor.generate_label(shipment_id)
     if not result.get("ok"):
-        return {"ok": False, "shipmentId": shipment_id, "error": result.get("error", "Label fehlgeschlagen")}
+        out = {
+            "ok": False,
+            "shipmentId": shipment_id,
+            "error": result.get("error", "Label fehlgeschlagen"),
+        }
+        if result.get("addressInvalid"):
+            out["addressInvalid"] = True
+            out["canForceAddress"] = True
+        return out
     return result
 
 

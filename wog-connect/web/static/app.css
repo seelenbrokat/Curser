@@ -708,6 +708,24 @@ button.label-btn {
   border-radius: var(--radius);
   margin-bottom: 12px;
 }
+.force-address-box {
+  background: var(--warn-bg);
+  border: 1px solid #f0e0a0;
+  color: var(--warn-text);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+.force-address-box .force-address-text {
+  margin: 0;
+  flex: 1 1 240px;
+  line-height: 1.45;
+}
 @media (max-width: 720px) {
   .customer-form .form-row {
     grid-template-columns: 1fr;
