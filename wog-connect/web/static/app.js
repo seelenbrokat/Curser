@@ -215,9 +215,20 @@ function renderList() {
     const div = document.createElement('div');
     div.className = 'row';
     const addr = [s.recipient_street, s.recipient_zip, s.recipient_city].filter(Boolean).join(' · ');
-    const labelBtn = s.label_path
-      ? `<a href="/api/v1/shipments/${s.id}/label" target="_blank"><button type="button" class="secondary sm">${(s.label_format || '').toLowerCase() === 'pdf' ? 'PDF öffnen' : 'Label öffnen'}</button></a>`
-      : `<button type="button" class="label-btn sm" data-label="${s.id}">Label erzeugen</button>`;
+    const addressBlocked = !s.label_path && (
+      s.address_valid === false
+      || /adresse|zustellbar|address/i.test(String(s.error_message || s.address_message || ''))
+    );
+    let labelBtn = '';
+    if (s.label_path) {
+      labelBtn = `<a href="/api/v1/shipments/${s.id}/label" target="_blank"><button type="button" class="secondary sm">${(s.label_format || '').toLowerCase() === 'pdf' ? 'PDF öffnen' : 'Label öffnen'}</button></a>`;
+    } else if (addressBlocked) {
+      labelBtn = `
+        <button type="button" class="label-btn sm" data-label="${s.id}">Label erzeugen</button>
+        <button type="button" class="primary sm" data-force-label="${s.id}" title="Adressprüfung für diese Sendung überspringen">Trotzdem Label erzeugen</button>`;
+    } else {
+      labelBtn = `<button type="button" class="label-btn sm" data-label="${s.id}">Label erzeugen</button>`;
+    }
     div.innerHTML = `
       <div class="row-head">
         <div>
@@ -259,7 +270,26 @@ function renderList() {
   }
 
   list.querySelectorAll('[data-edit]').forEach((btn) => btn.addEventListener('click', () => openEdit(btn.dataset.edit)));
-  list.querySelectorAll('[data-label]').forEach((btn) => btn.addEventListener('click', () => generateLabel(btn.dataset.label)));
+  list.querySelectorAll('[data-label]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        await generateLabel(btn.dataset.label);
+      } catch (e) {
+        if (e.addressInvalid) {
+          await load();
+          alert(`${e.message}\n\nNutzen Sie „Trotzdem Label erzeugen“, um die Prüfung für diese Sendung zu überspringen.`);
+        } else {
+          alert(e.message || String(e));
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+  list.querySelectorAll('[data-force-label]').forEach((btn) => {
+    btn.addEventListener('click', () => forceGenerateLabel(btn.dataset.forceLabel, btn));
+  });
   list.querySelectorAll('[data-tracking]').forEach((btn) => btn.addEventListener('click', () => refreshTracking(btn.dataset.tracking)));
   list.querySelectorAll('[data-proof]').forEach((btn) => btn.addEventListener('click', () => requestDeliveryProof(btn.dataset.proof)));
   list.querySelectorAll('button[data-action]').forEach((btn) => {
@@ -591,12 +621,43 @@ async function saveEdit(withLabel = false) {
 }
 
 async function generateLabel(id, reload = true) {
-  const data = await api(`/api/v1/shipments/${id}/generate-label`, { method: 'POST' });
+  const data = await api(`/api/v1/shipments/${id}/generate-label`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
   if (!data.ok) {
+    if (data.addressInvalid || data.canForceAddress) {
+      const err = new Error(data.error || 'Adressprüfung fehlgeschlagen');
+      err.addressInvalid = true;
+      err.shipmentId = id;
+      throw err;
+    }
     throw new Error(data.error || 'Label fehlgeschlagen');
   }
   if (reload) await load();
   return data;
+}
+
+async function forceGenerateLabel(id, btn = null) {
+  if (btn) btn.disabled = true;
+  try {
+    const data = await api(`/api/v1/shipments/${id}/generate-label`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force_address: true }),
+    });
+    if (!data.ok) {
+      throw new Error(data.error || 'Label fehlgeschlagen');
+    }
+    await load();
+    return data;
+  } catch (e) {
+    alert(`Label trotz Adressprüfung: ${e.message || e}`);
+    throw e;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function buildQuery() {
