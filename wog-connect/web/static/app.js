@@ -288,7 +288,11 @@ function renderList() {
     });
   });
   list.querySelectorAll('[data-force-label]').forEach((btn) => {
-    btn.addEventListener('click', () => forceGenerateLabel(btn.dataset.forceLabel, btn));
+    btn.addEventListener('click', () => {
+      // Fenster sofort öffnen (sonst blockiert der Browser nach await)
+      const preview = window.open('about:blank', '_blank');
+      forceGenerateLabel(btn.dataset.forceLabel, btn, preview);
+    });
   });
   list.querySelectorAll('[data-tracking]').forEach((btn) => btn.addEventListener('click', () => refreshTracking(btn.dataset.tracking)));
   list.querySelectorAll('[data-proof]').forEach((btn) => btn.addEventListener('click', () => requestDeliveryProof(btn.dataset.proof)));
@@ -639,7 +643,7 @@ async function generateLabel(id, reload = true) {
   return data;
 }
 
-async function forceGenerateLabel(id, btn = null) {
+async function forceGenerateLabel(id, btn = null, previewWin = null) {
   if (btn) btn.disabled = true;
   try {
     const data = await api(`/api/v1/shipments/${id}/generate-label`, {
@@ -650,11 +654,17 @@ async function forceGenerateLabel(id, btn = null) {
     if (!data.ok) {
       throw new Error(data.error || 'Label fehlgeschlagen');
     }
+    const labelUrl = `/api/v1/shipments/${id}/label`;
+    if (previewWin && !previewWin.closed) {
+      previewWin.location.href = labelUrl;
+    } else {
+      window.open(labelUrl, '_blank');
+    }
     await load();
     return data;
   } catch (e) {
+    if (previewWin && !previewWin.closed) previewWin.close();
     alert(`Label trotz Adressprüfung: ${e.message || e}`);
-    throw e;
   } finally {
     if (btn) btn.disabled = false;
   }
